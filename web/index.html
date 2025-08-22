@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="sq">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Analizator Listëpagesash (Secure)</title>
+    <style>
+      body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial; margin: 0; padding: 24px; background: #f5f7fb; }
+      .card { background:#fff; border:1px solid #e5e7eb; border-radius:12px; padding:20px; max-width:1100px; margin:0 auto 20px; box-shadow:0 4px 10px rgba(0,0,0,.05); }
+      h1 { color:#0d6efd; text-align:center; }
+      textarea { width:100%; height:160px; }
+      .row { display:flex; gap:12px; flex-wrap: wrap; }
+      .row > * { flex: 1 1 240px; }
+      .btn { padding:12px 16px; border-radius:8px; border:none; font-weight:700; cursor:pointer; background:#0d6efd; color:#fff; }
+      .btn.alt { background:#198754; }
+      .btn.warn { background:#dc3545; }
+      table { width:100%; border-collapse: collapse; }
+      th, td { border:1px solid #e5e7eb; padding:8px; text-align:right; }
+      th:first-child, td:first-child, td:nth-child(2) { text-align:left; }
+      .hidden { display:none; }
+      .pill { padding:4px 10px; background:#eef2ff; border-radius:20px; font-size:12px; font-weight:600; color:#3730a3; }
+      .topbar { display:flex; justify-content:space-between; align-items:center; margin-bottom:16px; }
+      input[type="text"] { width:100%; padding:10px; border:1px solid #e5e7eb; border-radius:8px; }
+    </style>
+  </head>
+  <body>
+    <h1>Analizator Profesional i Listëpagesave (Secure)</h1>
+
+    <div class="card">
+      <div class="topbar">
+        <div><span class="pill">PF</span> / <span class="pill">SHPK</span></div>
+        <input id="apiKey" type="text" placeholder="Vendos API KEY (obligative)" />
+      </div>
+      <div class="row">
+        <select id="type">
+          <option value="PF">Person Fizik (PF)</option>
+          <option value="SHPK">SHPK / SHA</option>
+        </select>
+        <button class="btn" id="parseBtn">1) Përpuno Tekstin</button>
+      </div>
+      <textarea id="text" placeholder="Ngjis këtu tekstin nga PDF..."></textarea>
+      <div id="choices" class="row hidden"></div>
+      <div class="row hidden" id="actions">
+        <button class="btn alt" id="analyzeBtn">2) Gjenero Analizën</button>
+        <button class="btn" id="exportBank">Eksporto për Bankë</button>
+        <button class="btn" id="exportFull">Eksporto Analizë të Plotë</button>
+      </div>
+    </div>
+
+    <div class="card hidden" id="resultCard">
+      <h3>Regjistrimi Kontabël</h3>
+      <div class="table-wrap">
+        <table id="accTable"><thead><tr><th>Llogaria</th><th>Kodi</th><th>Debit</th><th>Kredit</th></tr></thead><tbody></tbody><tfoot></tfoot></table>
+      </div>
+      <div id="pfOwner" class="hidden">
+        <h3>Detajet për Pronarin</h3>
+        <table><thead><tr><th>ID</th><th>Emri</th><th>Paga Bruto (Ref.)</th><th>Kosto Totale Sigurimesh</th></tr></thead><tbody id="pfOwnerBody"></tbody></table>
+      </div>
+      <h3>Detajet për Punonjësit</h3>
+      <table id="rowsTable"><thead><tr><th>ID</th><th>Emri</th><th>Paga Bruto</th><th>Sigurime Punonjës</th><th>TAP</th><th>Paga Neto</th></tr></thead><tbody></tbody></table>
+    </div>
+
+    <script>
+      const $ = (s)=>document.querySelector(s);
+      let parsed = null;
+      let lastAnalyze = null;
+
+      async function api(path, method="GET", body=null){
+        const key = $("#apiKey").value.trim();
+        if(!key){ alert("Vendos API KEY!"); throw new Error("missing api key"); }
+        const res = await fetch(path, {
+          method,
+          headers: {"Content-Type": "application/json", "x-api-key": key},
+          body: body? JSON.stringify(body): null
+        });
+        if(!res.ok){ const t = await res.text(); throw new Error(t); }
+        const ct = res.headers.get("content-type")||"";
+        if(ct.includes("application/json")) return res.json();
+        return res.text();
+      }
+
+      $("#parseBtn").onclick = async ()=>{
+        try{
+          const analyzer_type = $("#type").value;
+          const text = $("#text").value;
+          const out = await api("/api/parse", "POST", {text, analyzer_type});
+          parsed = out;
+          const ch = $("#choices");
+          ch.innerHTML = "";
+          if(analyzer_type==="PF"){
+            ch.classList.remove("hidden");
+            ch.innerHTML = "<h4>Zgjidh Pronarin (Personi Fizik)</h4>";
+            out.people.forEach((p,i)=>{
+              const id = "opt"+i;
+              ch.innerHTML += `<label style="display:block;margin:6px 0;"><input type="radio" name="pfpick" id="${id}" value="${i}" ${i===0?"checked":""}/> ${p.emri} (${p.id})</label>`;
+            });
+          }else{
+            ch.classList.add("hidden");
+          }
+          $("#actions").classList.remove("hidden");
+        }catch(e){ alert(e.message); }
+      };
+
+      $("#analyzeBtn").onclick = async ()=>{
+        try{
+          if(!parsed){ alert("Së pari 'Përpuno Tekstin'."); return; }
+          const analyzer_type = $("#type").value;
+          let selected_index = null;
+          if(analyzer_type==="PF"){
+            const picked = document.querySelector("input[name='pfpick']:checked");
+            if(!picked){ alert("Zgjidhni pronarin."); return; }
+            selected_index = parseInt(picked.value);
+          }
+          const payload = { analyzer_type, selected_index, people: parsed.people };
+          const out = await api("/api/analyze", "POST", payload);
+          lastAnalyze = out;
+          renderResult(out);
+        }catch(e){ alert(e.message); }
+      };
+
+      $("#exportBank").onclick = async ()=>{
+        if(!lastAnalyze){ alert("Së pari gjenero analizën."); return; }
+        const analyzer_type = $("#type").value;
+        const data = lastAnalyze.bankData;
+        const csv = await api("/api/export", "POST", {export_type:"bank", analyzer_type, data});
+        downloadText(csv, analyzer_type==="PF"? "pagat_neto_pf.csv":"pagat_neto_shpk.csv");
+      };
+      $("#exportFull").onclick = async ()=>{
+        if(!lastAnalyze){ alert("Së pari gjenero analizën."); return; }
+        const analyzer_type = $("#type").value;
+        const data = lastAnalyze.fullData;
+        const csv = await api("/api/export", "POST", {export_type:"full", analyzer_type, data});
+        downloadText(csv, analyzer_type==="PF"? "analiza_e_plote_pf.csv":"analiza_e_plote_shpk.csv");
+      };
+
+      function downloadText(text, filename){
+        const blob = new Blob(["\ufeff"+text], {type:"text/csv;charset=utf-8;"});
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      }
+
+      function renderResult(out){
+        $("#resultCard").classList.remove("hidden");
+        // Accounting
+        const tbody = $("#accTable tbody");
+        const tfoot = $("#accTable tfoot");
+        tbody.innerHTML = "";
+        out.accounting.forEach(r=>{
+          tbody.innerHTML += `<tr><td>${r.llogaria}</td><td>${r.kodi}</td><td>${r.debit||""}</td><td>${r.kredit||""}</td></tr>`;
+        });
+        tfoot.innerHTML = `<tr><td colspan="2">TOTALI</td><td>${out.totals.totalDebit}</td><td>${out.totals.totalKredit}</td></tr>`;
+
+        // PF owner details (only if PF)
+        if(out.type==="PF"){
+          $("#pfOwner").classList.remove("hidden");
+          $("#pfOwnerBody").innerHTML = `<tr><td>${out.personFizik.id}</td><td>${out.personFizik.emri}</td><td>${out.personFizik.pagaBrutoReferenc}</td><td>${out.personFizik.kostoTotaleSigurime}</td></tr>`;
+        }else{
+          $("#pfOwner").classList.add("hidden");
+          $("#pfOwnerBody").innerHTML = "";
+        }
+
+        // Rows
+        const rbody = $("#rowsTable tbody");
+        rbody.innerHTML = "";
+        out.rows.forEach(r=>{
+          rbody.innerHTML += `<tr><td>${r.id}</td><td>${r.emri}</td><td>${r.pagaBruto}</td><td>${r.sigPunonjes}</td><td>${r.tap}</td><td>${r.pagaNeto}</td></tr>`;
+        });
+      }
+    </script>
+  </body>
+</html>
